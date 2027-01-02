@@ -464,6 +464,34 @@ class VideoClipReassemblyMapperTest(DataJuicerTestCaseBase):
         self.assertEqual(merged["right"]["joints_cam"], ["j0", "j2", "j4"])
         self.assertEqual(merged["left"]["frame_ids"], [])
 
+    def test_reassemble_clips_with_missing_camera_joints(self):
+        op = VideoClipReassemblyMapper()
+        frames, _ = self._create_overlapping_clips(total_frames=12, clip_len=8, overlap=4)
+
+        def clip(start, joints):
+            values = list(range(start, start + 8))
+            return {"right": {
+                "frame_ids": list(range(8)),
+                "transl": values,
+                "global_orient": values,
+                "hand_pose": values,
+                "betas": values,
+                "joints_cam": joints,
+            }}
+
+        for missing in (None, [], [0, 1]):
+            with self.subTest(missing=missing):
+                sample = {
+                    op.frame_field: frames,
+                    Fields.meta: {op.hand_reconstruction_field: [clip(0, missing), clip(4, list(range(4, 12)))]},
+                }
+                merged = op.process_single(sample)[Fields.meta][op.hand_reconstruction_field]
+                self.assertEqual(len(merged), 1)
+                hand = merged[0]["right"]
+                self.assertEqual(hand["frame_ids"], list(range(12)))
+                self.assertEqual(hand["transl"], list(range(12)))
+                self.assertNotIn("joints_cam", hand)
+
     def test_process_single_falls_back_on_merge_failure(self):
         class RaisingMapper(VideoClipReassemblyMapper):
             def _merge_video_frames(self, *args, **kwargs):

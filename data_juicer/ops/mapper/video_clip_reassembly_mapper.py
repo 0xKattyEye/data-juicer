@@ -749,7 +749,10 @@ class VideoClipReassemblyMapper(Mapper):
                 merged_orient = [merged_orient[j] for j in order] if merged_orient else []
                 merged_pose = [merged_pose[j] for j in order] if merged_pose else []
                 merged_betas = [merged_betas[j] for j in order] if merged_betas else []
-                merged_joints_cam = [merged_joints_cam[j] for j in order] if merged_joints_cam else None
+                # Optional joints are positional. A partial list cannot use the full frame permutation.
+                merged_joints_cam = (
+                    [merged_joints_cam[j] for j in order] if len(merged_joints_cam) == len(order) else None
+                )
 
             merged[ht] = {
                 "frame_ids": merged_fids,
