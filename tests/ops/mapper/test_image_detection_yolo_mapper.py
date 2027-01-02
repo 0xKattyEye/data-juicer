@@ -74,8 +74,8 @@ class BoxMapperInputCases:
         self.assertIsInstance(image, Image.Image)
         image.load()
         result = Mock()
-        result.boxes.xywh.cpu.return_value.numpy.return_value = np.array([[0, 0, *image.size]])
-        result.boxes.cls.cpu.return_value.numpy.return_value = np.array([image.width])
+        result.boxes.xywh.cpu.return_value.numpy.return_value = np.array([[0, 0, *image.size]], dtype=np.float32)
+        result.boxes.cls.cpu.return_value.numpy.return_value = np.array([image.width], dtype=np.float32)
         return [result]
 
     def test_bytes_with_repeated_name(self):
@@ -124,6 +124,66 @@ class BoxMapperInputCases:
 class ImageDetectionYoloMapperInputTest(BoxMapperInputCases, unittest.TestCase):
     module = image_detection_yolo_mapper
     mapper = ImageDetectionYoloMapper
+
+    def test_mixed_image_and_text_rows(self):
+        from datasets import List, Value
+
+        empty = {"images": [], "image_bytes": [], Fields.meta: {"keep": "text"}}
+        image = {"images": ["frame"], "image_bytes": [_image_bytes((3, 2))], Fields.meta: {"keep": "image"}}
+        for mode in ({}, {"turbo": True}, {"batch_mode": True}):
+            with patch.object(self.module, "prepare_model", return_value="mock"):
+                op = self.mapper(accelerator="cpu", num_proc=1, batch_size=2, **mode)
+            for rows in ([empty, image], [image, empty]):
+                with self.subTest(mode=mode, first=rows[0][Fields.meta]["keep"]):
+                    dataset = op.run(Dataset.from_list(rows))
+                    types = dataset.features[Fields.meta]
+                    self.assertEqual(types[MetaKeys.class_label_tag], List(List(Value("float32"))))
+                    self.assertEqual(types[MetaKeys.bbox_tag], List(List(List(Value("float32")))))
+                    result = dataset.to_list()
+                    self.assertEqual(len(result), 2)
+                    for source, actual in zip(rows, result):
+                        meta = actual[Fields.meta]
+                        self.assertEqual(meta["keep"], source[Fields.meta]["keep"])
+                        self.assertEqual(meta[MetaKeys.class_label_tag], [[3.0]] if source["images"] else [])
+                        if source["images"]:
+                            self.assertIsInstance(meta[MetaKeys.class_label_tag][0][0], float)
+                        self.assertEqual(meta[MetaKeys.bbox_tag], [[[0, 0, 3, 2]]] if source["images"] else [])
+
+    def test_reload_text_only_rows_with_scalar_label_sentinel(self):
+        from datasets import List, Value
+
+        meta = {"keep": "text", MetaKeys.bbox_tag: [], MetaKeys.class_label_tag: -1}
+        self.op.num_proc = 1
+        dataset = self.op.run(Dataset.from_list([{"images": [], Fields.meta: meta}]))
+        result = dataset.to_list()[0][Fields.meta]
+        self.assertEqual(result, {"keep": "text", MetaKeys.bbox_tag: [], MetaKeys.class_label_tag: []})
+        self.assertEqual(dataset.features[Fields.meta][MetaKeys.class_label_tag], List(List(Value("float32"))))
+        self.model.assert_not_called()
+
+    def test_arrow_rows_keep_nested_predictions(self):
+        import pyarrow as pa
+
+        empty = {"images": [], "image_bytes": [], Fields.meta: {"keep": "text"}}
+        image = {"images": ["frame"], "image_bytes": [_image_bytes((3, 2))], Fields.meta: {"keep": "image"}}
+        for row in (empty, image):
+            with self.subTest(row=row[Fields.meta]["keep"]):
+                table = self.op.process(pa.Table.from_pylist([row]))
+                self.assertIsInstance(table, pa.Table)
+                meta = table.to_pylist()[0][Fields.meta]
+                self.assertEqual(meta["keep"], row[Fields.meta]["keep"])
+                self.assertEqual(meta[MetaKeys.bbox_tag], [[[0, 0, 3, 2]]] if row["images"] else [])
+                self.assertEqual(meta[MetaKeys.class_label_tag], [[3.0]] if row["images"] else [])
+
+    def test_refine_empty_box_type_preserves_cached_classes(self):
+        from datasets import List, Value
+
+        labels = List(List(Value("int64")))
+        empty = List(Value("null"))
+        meta = {MetaKeys.class_label_tag: labels, MetaKeys.bbox_tag: empty}
+        result = self.op._get_output_features({Fields.meta: meta})[Fields.meta]
+        self.assertEqual(result[MetaKeys.class_label_tag], labels)
+        self.assertEqual(result[MetaKeys.bbox_tag], List(List(List(Value("float32")))))
+        self.assertEqual(meta[MetaKeys.bbox_tag], empty)
 
     def test_same_name_with_bytes_and_path_fallback(self):
         path = ImageDetectionYoloMapperTest.img1_path

@@ -67,9 +67,10 @@ class ImageDetectionYoloMapper(Mapper):
 
     This operator uses a YOLO model to detect objects in images. It processes each image in
     the sample, returning the bounding boxes and class labels for detected objects. The
-    operator sets the `bbox_tag` and `class_label_tag` fields in the sample's metadata. If
-    no image is present or no objects are detected, it sets `bbox_tag` to an empty array and
-    `class_label_tag` to -1. The operator uses a confidence score threshold and IoU
+    operator sets the `bbox_tag` and `class_label_tag` fields in the sample's metadata.
+    Both fields have one entry per image and are empty for text-only samples.
+    An image without detections has an empty entry in both lists.
+    The operator uses a confidence score threshold and IoU
     (Intersection over Union) score threshold to filter detections."""
 
     _accelerator = "cuda"
@@ -93,15 +94,45 @@ class ImageDetectionYoloMapper(Mapper):
 
         self.model_key = prepare_model(model_type="yolo", model_path=model_path)
 
+    def _get_output_features(self, input_features):
+        from datasets import List, Value
+
+        meta = (input_features or {}).get(Fields.meta, {})
+        if input_features is None or not isinstance(meta, dict):
+            return {}
+        # Refine empty lists from early batches without replacing cached numeric types.
+        output = dict(meta)
+        for tag, depth in ((MetaKeys.bbox_tag, 3), (MetaKeys.class_label_tag, 2)):
+            leaf = meta.get(tag)
+            # Older text-only datasets stored -1 instead of a list of labels.
+            legacy_label = tag == MetaKeys.class_label_tag and leaf == Value("int64")
+            while isinstance(leaf, List):
+                leaf = leaf.feature
+            if legacy_label or leaf is None or leaf == Value("null"):
+                feature = Value("float32")
+                for _ in range(depth):
+                    feature = List(feature)
+                output[tag] = feature
+        return {Fields.meta: output}
+
+    @staticmethod
+    def _arrow_result(result, schema):
+        # Arrow only accepts one-dimensional NumPy arrays inside list columns.
+        for meta in result.get(Fields.meta, []):
+            boxes = meta.get(MetaKeys.bbox_tag)
+            if boxes is not None:
+                meta[MetaKeys.bbox_tag] = [box.tolist() if isinstance(box, np.ndarray) else box for box in boxes]
+        return Mapper._arrow_result(result, schema)
+
     def process_single(self, sample, rank=None, context=False):
         # there is no image in this sample
         if self.image_key not in sample or not sample[self.image_key]:
             # N x M x 4 for N images, M boxes, 4 coords
             sample[Fields.meta][MetaKeys.bbox_tag] = np.empty((0, 0, 4), dtype=np.float32)
-            sample[Fields.meta][MetaKeys.class_label_tag] = -1
+            sample[Fields.meta][MetaKeys.class_label_tag] = []
             return sample
 
-        if MetaKeys.bbox_tag in sample[Fields.meta]:
+        if sample[Fields.meta].get(MetaKeys.bbox_tag) is not None:
             return sample
 
         with _load_image_slots(sample, context, self.image_key, self.image_bytes_key) as (keys, images):
