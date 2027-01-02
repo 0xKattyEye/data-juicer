@@ -137,6 +137,26 @@ class VideoRemoveWatermarkMapperTest(DataJuicerTestCaseBase):
                                         roi_key='roi_strings')
         self._run_video_remove_watermask_mapper(dataset, op, 'test_multi_process', np=2)
 
+    def test_cleaned_videos_keep_their_immediate_sources(self):
+        from data_juicer.ops.mapper import video_remove_watermark_mapper as mod
+
+        op = VideoRemoveWatermarkMapper(roi_strings=['[0, 0, 10, 10]'], roi_type='pixel')
+        for prior in (None, ['raw1.mp4', 'raw2.mp4']):
+            videos = ['first.mp4', 'second.mp4']
+            sample = {'videos': videos}
+            if prior:
+                sample[Fields.source_file] = prior
+            with self.subTest(prior=prior), patch.object(mod, 'load_video'), \
+                    patch.object(mod, 'close_video'), patch.object(op, '_generate_watermark_mask'), \
+                    patch.object(mod, 'transfer_filename', side_effect=['new.mp4', 'other.mp4']), \
+                    patch.object(mod, 'process_each_frame', side_effect=['new.mp4', 'second.mp4']):
+                result = op.process_single(sample)
+                self.assertEqual(result['videos'], ['new.mp4', 'second.mp4'])
+                self.assertEqual(videos, ['first.mp4', 'second.mp4'])
+                self.assertEqual(result[Fields.source_file], ['first.mp4', 'raw2.mp4' if prior else 'second.mp4'])
+                if prior:
+                    self.assertEqual(prior, ['raw1.mp4', 'raw2.mp4'])
+
 
 if __name__ == '__main__':
     unittest.main()

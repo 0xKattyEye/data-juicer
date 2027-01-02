@@ -214,10 +214,9 @@ class VideoRemoveWatermarkMapper(Mapper):
             sample[Fields.source_file] = []
             return sample
 
-        if Fields.source_file not in sample or not sample[Fields.source_file]:
-            sample[Fields.source_file] = sample[self.video_key]
+        sample[Fields.source_file] = list(sample.get(Fields.source_file) or sample[self.video_key])
 
-        loaded_video_keys = sample[self.video_key]
+        loaded_video_keys = list(sample[self.video_key])
         sample, videos = load_data_with_context(sample, context, loaded_video_keys, load_video)
 
         for index, video_key in enumerate(loaded_video_keys):
