@@ -228,7 +228,7 @@ class VideoCaptioningFromSummarizerMapper(Mapper):
                 captioned_text_list.extend(temp_sample[Fields.meta][MetaKeys.video_audio_tags])
             if MetaKeys.video_frame_tags in temp_sample[Fields.meta]:
                 for tag_list in temp_sample[Fields.meta][MetaKeys.video_frame_tags]:
-                    captioned_text_list.extend(tag_list[self.keep_tag_num])
+                    captioned_text_list.extend(tag_list[: self.keep_tag_num])
             # cap ops
             for op in self.cap_op_list:
                 captioned_text_list.append(

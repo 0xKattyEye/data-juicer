@@ -78,6 +78,35 @@ class VideoCaptioningFromSummarizerMapperNoVideoTest(unittest.TestCase):
         samples = {'text': ['no video', 'no video either'], 'videos': [[], []]}
         self.assertEqual(op.process_batched(samples), {'text': [], 'videos': []})
 
+    def test_summary_receives_whole_top_tags_per_video(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from data_juicer.ops.mapper import video_captioning_from_summarizer_mapper as mod
+        from data_juicer.utils.constant import Fields, MetaKeys
+
+        op = VideoCaptioningFromSummarizerMapper.__new__(VideoCaptioningFromSummarizerMapper)
+        op.video_key, op.text_key = 'videos', 'text'
+        op.keep_tag_num = 2
+        op.model_key = 'summarizer'
+        op.use_cuda = Mock(return_value=False)
+        op.cap_op_list = []
+        tagger = Mock()
+        op.tag_op_list = [tagger]
+        model, tokenizer = Mock(), Mock()
+        model.generate.return_value = [[0]]
+        tokenizer.decode.return_value = 'summary'
+        for tags, expected in [
+            (['cat', 'outdoors', 'walking'], 'cat, outdoors'),
+            (['dog'], 'dog'),
+            ([], ''),
+        ]:
+            with self.subTest(tags=tags), patch.object(mod, 'get_model', return_value=(model, tokenizer)):
+                tagger.process.return_value = {Fields.meta: {MetaKeys.video_frame_tags: [np.array(tags)]}}
+                op._process_single_sample({'videos': ['clip.mp4'], 'text': SpecialTokens.video})
+                self.assertEqual(tokenizer.call_args.args[0], expected)
+
 
 if __name__ == '__main__':
     unittest.main()
