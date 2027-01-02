@@ -21,6 +21,79 @@ class LatexFigureContextExtractorMapperTest(DataJuicerTestCaseBase):
         )
         return dataset.to_list()
 
+    def test_uncaptioned_commands_keep_separate_labels_in_a_layout_environment(self):
+        latex = r"""
+\begin{figure}
+\begin{subfigure}{\textwidth}
+\subfloat{\includegraphics{a.png}\label{sub:a}}
+\subfloat{\includegraphics{b.png}\label{sub:b}}
+\end{subfigure}
+\caption{Parent}\label{fig:both}
+\end{figure}
+"""
+        results = self._run_mapper([{"text": latex}])
+        self.assertEqual([r["images"] for r in results], [["a.png"], ["b.png"]])
+        self.assertEqual([r["label"] for r in results], ["sub:a", "sub:b"])
+        self.assertEqual([r["parent_label"] for r in results], ["fig:both"] * 2)
+
+    def test_two_captioned_commands_inside_one_layout_environment(self):
+        latex = r"""
+See \ref{sub:right}.
+
+\begin{figure}
+\begin{subfigure}{\textwidth}
+\subfloat[Left]{\includegraphics{left.png}\label{sub:left}}
+\subfloat[Right]{\includegraphics{right.png}\label{sub:right}}
+\end{subfigure}
+\caption{Pair}\label{fig:pair}
+\end{figure}
+"""
+        results = self._run_mapper([{"text": latex}])
+        self.assertEqual([r["images"] for r in results], [["left.png"], ["right.png"]])
+        self.assertEqual([r["label"] for r in results], ["sub:left", "sub:right"])
+        self.assertEqual([r["caption"] for r in results], ["Left", "Right"])
+        self.assertEqual([r["parent_label"] for r in results], ["fig:pair", "fig:pair"])
+        self.assertEqual([len(r["citing_paragraphs"]) for r in results], [0, 1])
+
+    def test_outer_label_and_caption_belong_to_the_enclosing_panel(self):
+        latex = r"""
+\begin{figure}
+\begin{subfigure}{\textwidth}
+\subfloat[Inner]{\includegraphics{first.png}\label{inner}}
+\caption{Outer}\label{sub:first}
+\end{subfigure}
+\begin{subfigure}{\textwidth}
+\subfloat[Second]{\includegraphics{second.png}}
+\label{sub:second}
+\end{subfigure}
+\caption{Pair}\label{fig:pair}
+\end{figure}
+"""
+        results = self._run_mapper([{"text": latex}])
+        self.assertEqual([r["images"] for r in results], [["first.png"], ["second.png"]])
+        self.assertEqual([r["label"] for r in results], ["sub:first", "sub:second"])
+        self.assertEqual([r["caption"] for r in results], ["Outer", "Second"])
+        self.assertEqual([r["parent_label"] for r in results], ["fig:pair", "fig:pair"])
+
+    def test_captions_inside_command_bodies_stay_with_their_images(self):
+        latex = r"""
+See \ref{sub:b}.
+
+\begin{figure}
+\begin{subfigure}{\textwidth}
+\subfloat{\includegraphics{a.png}\caption{First}\label{sub:a}}
+\subfloat{\includegraphics{b.png}\subcaption{Second}\label{sub:b}}
+\end{subfigure}
+\caption{Pair}\label{fig:pair}
+\end{figure}
+"""
+        results = self._run_mapper([{"text": latex}])
+        self.assertEqual([r["images"] for r in results], [["a.png"], ["b.png"]])
+        self.assertEqual([r["label"] for r in results], ["sub:a", "sub:b"])
+        self.assertEqual([r["caption"] for r in results], ["First", "Second"])
+        self.assertEqual([r["parent_caption"] for r in results], ["Pair", "Pair"])
+        self.assertEqual([len(r["citing_paragraphs"]) for r in results], [0, 1])
+
     def test_starred_and_spaced_references(self):
         citations = [
             r'See \ref*{fig:a}.',
@@ -645,6 +718,51 @@ class LatexFigureContextExtractorMapperTest(DataJuicerTestCaseBase):
         # also gets the one citing its own label.
         self.assertEqual([len(r['citing_paragraphs']) for r in results],
                          [2, 1])
+
+    # ------------------------------------------------------------------
+    # 25. Mixed captioned and uncaptioned subfigure commands keep order
+    # ------------------------------------------------------------------
+    def test_mixed_subfigure_variants_preserve_document_order(self):
+        latex = (
+            "See \\ref{fig:overall}.\n\n"
+            "\\begin{figure}\n"
+            "\\subfigure[First panel]{\\includegraphics{fig_a.png}\\label{sub:a}}\n"
+            "\\subfigure{\\includegraphics{fig_b.png}\\label{sub:b}}\n"
+            "\\subfigure[Third panel]{\\includegraphics{fig_c.png}\\label{sub:c}}\n"
+            "\\caption{Overall comparison}\\label{fig:overall}\n"
+            "\\end{figure}\n"
+        )
+        results = self._run_mapper([{"text": latex}])
+        self.assertEqual([r["images"] for r in results], [["fig_a.png"], ["fig_b.png"], ["fig_c.png"]])
+        self.assertEqual([r["caption"] for r in results], ["First panel", "", "Third panel"])
+        self.assertEqual([r["parent_caption"] for r in results], ["Overall comparison"] * 3)
+        self.assertEqual([r["parent_label"] for r in results], ["fig:overall"] * 3)
+
+    # ------------------------------------------------------------------
+    # 26. Nested \subfloat inside \begin{subfigure} avoids duplicates
+    #     and preserves parent caption/label
+    # ------------------------------------------------------------------
+    def test_nested_subfloat_in_subfigure_env_deduplicates_and_preserves_parent(self):
+        latex = (
+            "See \\ref{fig:parent} for full details.\n\n"
+            "\\begin{figure}\n"
+            "\\begin{subfigure}{0.45\\textwidth}\n"
+            "\\subfloat[Left view]{\\includegraphics{left.png}\\label{sub:left}}\n"
+            "\\end{subfigure}\n"
+            "\\hfill\n"
+            "\\begin{subfigure}{0.45\\textwidth}\n"
+            "\\subfloat[Right view]{\\includegraphics{right.png}\\label{sub:right}}\n"
+            "\\end{subfigure}\n"
+            "\\caption{Parent comparison caption}\\label{fig:parent}\n"
+            "\\end{figure}\n"
+        )
+        results = self._run_mapper([{"text": latex}])
+        self.assertEqual([r["images"] for r in results], [["left.png"], ["right.png"]])
+        self.assertEqual([r["caption"] for r in results], ["Left view", "Right view"])
+        self.assertEqual([r["label"] for r in results], ["sub:left", "sub:right"])
+        self.assertEqual([r["parent_caption"] for r in results], ["Parent comparison caption"] * 2)
+        self.assertEqual([r["parent_label"] for r in results], ["fig:parent"] * 2)
+        self.assertTrue(all(len(r["citing_paragraphs"]) == 1 for r in results))
 
 
 if __name__ == '__main__':

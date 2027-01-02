@@ -280,6 +280,27 @@ class LatexFigureContextExtractorMapper(Mapper):
             image_paths=self._extract_image_paths(content),
         )
 
+    def _parse_subfigure_env(self, content):
+        """Return one panel, or None if the environment only lays out nested commands."""
+        panel = self._build_subfigure(self._extract_caption(content), content)
+        rest = self._subfigure_cmd_pattern.sub("", content)
+        rest = self._subfig_cmd_nocaption_pattern.sub("", rest)
+        if rest == content:
+            return panel
+
+        outer_label = self._extract_label(rest)
+        outer_caption = self._extract_caption(rest)
+        if not outer_caption and not outer_label and not self._extract_image_paths(rest):
+            return None
+
+        panel.label = outer_label or panel.label
+        panel.caption = outer_caption or panel.caption
+        if not panel.caption:
+            nested = self._subfigure_cmd_pattern.search(content)
+            if nested and self._extract_image_paths(nested.group(2)) == panel.image_paths:
+                panel.caption = nested.group(1).strip()
+        return panel
+
     def _is_table_minipage(self, text):
         """Check if a minipage contains a \\captionof{table} command,
         indicating it holds a table rather than a figure.
@@ -315,36 +336,33 @@ class LatexFigureContextExtractorMapper(Mapper):
         has_subfigures = bool(subfig_env_matches or subfig_cmd_matches or subfig_nocap_matches)
 
         if has_subfigures:
-            # Normalise every subfigure variant into (caption, content)
-            # so we can parse them in a single pass.
-            caption_content_pairs = []
-            for m in subfig_env_matches:
-                # \begin{subfigure}...\end{subfigure}: caption is
-                # inside the environment body, content is the whole match
-                caption_content_pairs.append((self._extract_caption(m.group(0)), m.group(0)))
-            for m in subfig_cmd_matches:
-                # \subfigure[caption]{content} / \subfloat[caption]{content}
-                caption_content_pairs.append((m.group(1).strip(), m.group(2)))
-            for m in subfig_nocap_matches:
-                # \subfigure{content} / \subfloat{content} (no caption)
-                caption_content_pairs.append(("", m.group(1)))
-
-            sub_figures = []
-            for caption, content in caption_content_pairs:
-                sf = self._build_subfigure(caption, content)
-                if sf.image_paths:
-                    sub_figures.append(sf)
-
-            # Extract parent caption/label from text outside
-            # all subfigure/subfloat blocks
-            text_outside = fig_text
-            all_matches = sorted(
+            # Traverse all syntaxes in source order. Remove each outer span only once
+            # so nested commands cannot shift the offsets of the parent caption.
+            matches = sorted(
                 subfig_env_matches + subfig_cmd_matches + subfig_nocap_matches,
                 key=lambda m: m.start(),
-                reverse=True,
             )
-            for m in all_matches:
-                text_outside = text_outside[: m.start()] + text_outside[m.end() :]
+            sub_figures = []
+            outside = []
+            cursor = 0
+            for m in matches:
+                if m.start() < cursor:
+                    continue
+                if m.re is self._subfigure_env_pattern:
+                    sf = self._parse_subfigure_env(m.group(0))
+                    if sf is None:
+                        continue
+                elif m.re is self._subfigure_cmd_pattern:
+                    sf = self._build_subfigure(m.group(1).strip(), m.group(2))
+                else:
+                    content = m.group(1)
+                    sf = self._build_subfigure(self._extract_caption(content), content)
+                outside.append(fig_text[cursor : m.start()])
+                cursor = m.end()
+                if sf.image_paths:
+                    sub_figures.append(sf)
+            outside.append(fig_text[cursor:])
+            text_outside = "".join(outside)
 
             if not sub_figures:
                 return None
