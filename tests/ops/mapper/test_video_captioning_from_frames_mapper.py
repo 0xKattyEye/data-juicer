@@ -1,11 +1,42 @@
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 from data_juicer.core.data import NestedDataset as Dataset
 from data_juicer.ops.mapper.video_captioning_from_frames_mapper import \
     VideoCaptioningFromFramesMapper
 from data_juicer.utils.mm_utils import SpecialTokens
 from data_juicer.utils.unittest_utils import DataJuicerTestCaseBase
+
+
+class FrameSourceTest(unittest.TestCase):
+    def test_sparse_frame_column_uses_each_rows_available_source(self):
+        from data_juicer.ops.mapper import video_captioning_from_frames_mapper as module
+
+        op = VideoCaptioningFromFramesMapper.__new__(VideoCaptioningFromFramesMapper)
+        op.text_key, op.video_key, op.frame_field = "text", "videos", "frames"
+        op.prompt_key, op.caption_field = "prompt", "caption"
+        op.model_key, op.text_update_strategy = "test", "keep_origin"
+        op.keep_candidate_mode = "random_any"
+        op.caption_num = op.num_newly_generated_samples = op.frame_num = 1
+        op.legacy_split_by_text_token = op.keep_original_sample = False
+        op.use_cuda = lambda: False
+        op._gen_caption_from_frames = Mock(side_effect=lambda video, src, *_: [[src if video else src[0]]])
+
+        samples = {
+            "text": ["a", "b", "c"],
+            "videos": [["first.mp4"], ["second.mp4"], ["third.mp4"]],
+            "frames": [None, [["cached.jpg"]], []],
+        }
+        with (
+            patch.object(module, "get_model", return_value=(None, None)),
+            patch.object(module, "load_video", side_effect=lambda path: path) as load,
+            patch.object(module, "close_video") as close,
+        ):
+            result = op.process_batched(samples)
+        self.assertEqual(result["caption"], [["first.mp4"], ["cached.jpg"], ["third.mp4"]])
+        self.assertEqual([c.args[0] for c in load.call_args_list], ["first.mp4", "third.mp4"])
+        self.assertEqual(close.call_args_list, load.call_args_list)
 
 
 class VideoCaptioningFromFramesMapperTest(DataJuicerTestCaseBase):

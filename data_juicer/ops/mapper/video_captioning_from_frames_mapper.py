@@ -315,9 +315,8 @@ class VideoCaptioningFromFramesMapper(Mapper):
         return updated_videos_text
 
     def _process_single_sample(self, ori_sample, rank=None, context=False):
-        # there is no videos or frames in this sample
-        if (not self.frame_field or self.frame_field not in ori_sample or not ori_sample.get(self.frame_field)) and \
-           (self.video_key not in ori_sample or not ori_sample.get(self.video_key)):
+        frames_by_video = ori_sample.get(self.frame_field) if self.frame_field else None
+        if not frames_by_video and not ori_sample.get(self.video_key):
             return []
 
         # the generated results
@@ -326,9 +325,9 @@ class VideoCaptioningFromFramesMapper(Mapper):
             for _ in range(self.num_newly_generated_samples)
         ]
 
-        if self.frame_field and self.frame_field in ori_sample:
+        if frames_by_video:
             load_video_data = False
-            num_videos = len(ori_sample[self.frame_field])
+            num_videos = len(frames_by_video)
         else:
             load_video_data = True
             # load videos
@@ -354,7 +353,7 @@ class VideoCaptioningFromFramesMapper(Mapper):
                     video_key = loaded_video_keys[idx]
                     inp = videos[video_key]
                 else:
-                    frames = ori_sample[self.frame_field][idx]
+                    frames = frames_by_video[idx]
                     # select frames_num frames from inp frames
                     if self.frame_num >= len(frames):
                         inp = frames
@@ -411,7 +410,7 @@ class VideoCaptioningFromFramesMapper(Mapper):
                     video_key = loaded_video_keys[idx]
                     inp = videos[video_key]
                 else:
-                    frames = ori_sample[self.frame_field][idx]
+                    frames = frames_by_video[idx]
                     # select frames_num frames from inp frames
                     if self.frame_num >= len(frames):
                         inp = frames
